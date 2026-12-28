@@ -1,0 +1,29 @@
+{
+  "name": "Action Squad 2: Nightfall Asset Pack",
+  "version": "1.0.0",
+  "internalResolution": {
+    "width": 640,
+    "height": 360
+  },
+  "rendering": "nearest-neighbor",
+  "fallbackEnabled": true,
+  "useExternalAssets": false,
+  "sprites": {
+    "assaulter": null,
+    "breacher": null,
+    "shield": null,
+    "recon": null,
+    "enemy_grunt": null,
+    "enemy_smg": null,
+    "enemy_shotgun": null,
+    "enemy_shield": null,
+    "enemy_executioner": null,
+    "hostage": null
+  },
+  "tilesets": {
+    "bank": null,
+    "metro": null,
+    "warehouse": null
+  },
+  "notes": "Lege optionale PNG-Sprite-Sheets unter /public/assets/sprites/ ab, setze useExternalAssets auf true und trage die Pfade oben ein. Fehlende Dateien fallen automatisch auf die integrierten 16-Bit-Pixel-Art-Sprites zurück."
+}

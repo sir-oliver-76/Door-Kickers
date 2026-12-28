@@ -1,0 +1,6 @@
+{
+  "name": "Action Squad 2: Nightfall",
+  "description": "Taktischer 2D-Pixel-Art-Shooter im 16:9-TV-Format mit Xbox-Controller-Unterstützung, vier Einsatzklassen und drei mehrstöckigen Nachteinsätzen.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
