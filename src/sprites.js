@@ -1,6 +1,6 @@
 /**
  * Action Squad 2: Nightfall — Asset-Pipeline & 16-Bit-Pixel-Art-Sprite-Generator
- * Lädt optionale externe PNGs über /assets/manifest.json.
+ * Lädt optionale externe PNGs über ./assets/manifest.json.
  * Fällt nahtlos und ohne Absturz auf gecachte, detaillierte Offscreen-Pixel-Art zurück.
  */
 
@@ -18,13 +18,41 @@ function px(ctx, x, y, w, h, color) {
   ctx.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
 }
 
-function loadImage(url) {
+function normalizeAssetUrl(url) {
+  if (typeof url !== 'string') return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+  // Führende Schrägstriche für GitHub-Pages-Unterordner in relative Pfade wandeln
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) {
+    return `.${trimmed}`;
+  }
+  return trimmed;
+}
+
+function loadImage(url, timeoutMs = 6000) {
   return new Promise((resolve) => {
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = url;
+    const safeUrl = normalizeAssetUrl(url);
+    if (!safeUrl) {
+      resolve(null);
+      return;
+    }
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    try {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => finish(img);
+      img.onerror = () => finish(null);
+      img.src = safeUrl;
+    } catch {
+      finish(null);
+    }
   });
 }
 
@@ -370,16 +398,33 @@ export class SpriteLibrary {
     this._buildFallbackCache();
 
     try {
-      const res = await fetch(manifestUrl, { cache: 'no-cache' });
+      const safeManifestUrl = normalizeAssetUrl(manifestUrl) || './assets/manifest.json';
+      const res = await fetch(safeManifestUrl, { cache: 'no-cache' });
       if (!res.ok) return this;
-      this.manifest = await res.json();
+
+      const contentType = res.headers.get('content-type') || '';
+      if (contentType && !contentType.includes('json') && !contentType.includes('text/plain')) {
+        return this;
+      }
+
+      const rawText = await res.text();
+      if (!rawText || rawText.trimStart().startsWith('<')) {
+        return this;
+      }
+      this.manifest = JSON.parse(rawText);
 
       if (this.manifest?.useExternalAssets && this.manifest?.sprites) {
         const entries = Object.entries(this.manifest.sprites).filter(
-          ([, url]) => typeof url === 'string' && url.length > 0
+          ([, url]) => typeof url === 'string' && url.trim().length > 0
         );
         const results = await Promise.all(
-          entries.map(async ([key, url]) => ({ key, img: await loadImage(url) }))
+          entries.map(async ([key, url]) => {
+            try {
+              return { key, img: await loadImage(url) };
+            } catch {
+              return { key, img: null };
+            }
+          })
         );
         let count = 0;
         for (const r of results) {
@@ -392,7 +437,7 @@ export class SpriteLibrary {
         this.usingFallback = count === 0;
       }
     } catch {
-      // Graceful fallback ohne Konsolen-Crash
+      // Graceful fallback ohne Konsolen-Crash oder Hänger
       this.usingFallback = true;
     }
 

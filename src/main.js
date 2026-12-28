@@ -12,6 +12,58 @@ import { SpriteLibrary } from './sprites.js';
 
 export { CLASSES, INTERNAL_H, INTERNAL_W, LEVELS };
 
+function showFatalError(title, detail) {
+  try {
+    if (typeof document === 'undefined' || !document.body) return;
+    let box = document.getElementById('as2-error-overlay');
+    if (!box) {
+      box = document.createElement('div');
+      box.id = 'as2-error-overlay';
+      box.setAttribute(
+        'style',
+        [
+          'position:fixed',
+          'inset:16px',
+          'z-index:99999',
+          'background:#0b1220',
+          'color:#f8fafc',
+          'border:2px solid #ef4444',
+          'border-radius:6px',
+          'padding:16px',
+          'font-family:ui-monospace,monospace',
+          'font-size:13px',
+          'line-height:1.45',
+          'overflow:auto',
+          'white-space:pre-wrap',
+          'box-shadow:0 20px 60px rgba(0,0,0,0.75)',
+        ].join(';')
+      );
+      document.body.appendChild(box);
+    }
+    const heading = document.createElement('div');
+    heading.textContent = title;
+    heading.setAttribute('style', 'color:#fca5a5;font-weight:700;margin-bottom:8px;');
+    const body = document.createElement('div');
+    body.textContent = String(detail || 'Unbekannter Fehler');
+    box.replaceChildren(heading, body);
+  } catch {
+    // Fallback nicht möglich
+  }
+}
+
+if (typeof window !== 'undefined' && !window.__as2ErrorHandlersInstalled) {
+  window.__as2ErrorHandlersInstalled = true;
+  window.addEventListener('error', (event) => {
+    const msg = event?.error?.stack || event?.message || 'Skriptfehler';
+    showFatalError('Laufzeitfehler (Action Squad 2: Nightfall)', msg);
+  });
+  window.addEventListener('unhandledrejection', (event) => {
+    const reason = event?.reason;
+    const msg = reason?.stack || reason?.message || String(reason || 'Unbehandelte Promise-Ablehnung');
+    showFatalError('Lade- / Promise-Fehler (Action Squad 2: Nightfall)', msg);
+  });
+}
+
 export function createGameSession({
   canvas,
   onHudUpdate,
@@ -42,15 +94,18 @@ export function createGameSession({
   input.attach(canvas);
 
   let disposed = false;
-  sprites.init('./assets/manifest.json').then(() => {
-    if (disposed) return;
-    onReady?.({
-      usingFallback: sprites.usingFallback,
-      loadedCount: sprites.loadedCount,
-      sprites,
+  sprites
+    .init('./assets/manifest.json')
+    .catch(() => sprites)
+    .then(() => {
+      if (disposed) return;
+      onReady?.({
+        usingFallback: sprites.usingFallback,
+        loadedCount: sprites.loadedCount,
+        sprites,
+      });
+      engine._emitHud();
     });
-    engine._emitHud();
-  });
 
   engine.start();
 
