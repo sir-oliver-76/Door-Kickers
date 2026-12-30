@@ -150,6 +150,17 @@ export function createGameSession({
     resetTouch() {
       input.resetTouch();
     },
+    setInputPreference(pref) {
+      audio.unlock();
+      input.setInputPreference(pref);
+    },
+    scanGamepads() {
+      audio.unlock();
+      return input.scanGamepads();
+    },
+    getGamepadDiagnostics() {
+      return input.getGamepadDiagnostics();
+    },
     getSpritePreviewDataUrl(classId) {
       try {
         const frame = sprites.getCharacterFrame(classId, 'idle', 0);

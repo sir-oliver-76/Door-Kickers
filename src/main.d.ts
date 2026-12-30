@@ -19,7 +19,28 @@ export interface LevelSummary {
 }
 
 export type InputMode = 'keyboard' | 'gamepad' | 'touch';
+export type InputPreference = 'auto' | 'gamepad' | 'keyboard' | 'touch';
 export type TouchAction = 'jump' | 'crouch' | 'interact' | 'special' | 'reload' | 'pause';
+
+export interface ControllerStatusSnapshot {
+  connected: boolean;
+  name: string;
+  mode: InputMode;
+  preference: InputPreference;
+  blocked?: boolean;
+  padCount?: number;
+  debug?: string;
+}
+
+export interface GamepadDiagnostics {
+  supported: boolean;
+  blocked: boolean;
+  count: number;
+  id: string;
+  mapping: string;
+  axes: number[];
+  pressedButtons: number[];
+}
 
 export interface GameSession {
   startMission(classId?: string, levelId?: string): void;
@@ -33,6 +54,9 @@ export interface GameSession {
   setTouchAimFire(active: boolean, x?: number, y?: number, firing?: boolean): void;
   setTouchAction(action: TouchAction, pressed: boolean): void;
   resetTouch(): void;
+  setInputPreference(pref: InputPreference): void;
+  scanGamepads(): ControllerStatusSnapshot;
+  getGamepadDiagnostics(): GamepadDiagnostics;
   getSpritePreviewDataUrl(classId: string): string | null;
   dispose(): void;
 }
@@ -45,7 +69,7 @@ export const LEVELS: LevelSummary[];
 export function createGameSession(options: {
   canvas: HTMLCanvasElement;
   onHudUpdate?: (snapshot: any) => void;
-  onControllerStatus?: (status: { connected: boolean; name: string; mode: InputMode }) => void;
+  onControllerStatus?: (status: ControllerStatusSnapshot) => void;
   onMenuInput?: (menuState: any, mode: string) => void;
   onReady?: (info: { usingFallback: boolean; loadedCount: number; sprites: any }) => void;
 }): GameSession;

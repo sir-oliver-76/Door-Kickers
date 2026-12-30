@@ -29,9 +29,15 @@ export class InputController {
     this.gamepadIndex = null;
     this.gamepadName = '';
     this.gamepadConnected = false;
+    this.gamepadBlocked = false;
+    this.gamepadCount = 0;
+    this.lastPadActivityAt = 0;
     this.prevPadButtons = [];
-    this.activeInputMode = 'keyboard'; // 'keyboard' | 'gamepad' | 'touch'
+    this.inputPreference = this._loadPreference(); // 'auto' | 'gamepad' | 'keyboard' | 'touch'
+    this.activeInputMode =
+      this.inputPreference === 'auto' ? 'keyboard' : this.inputPreference;
     this.lastTouchAt = 0;
+    this.lastPadDebug = '';
 
     // Touch-Steuerung (Handy / Tablet)
     this.touchInput = {
@@ -206,6 +212,94 @@ export class InputController {
     this.touchInput.crouchHeld = false;
   }
 
+  _loadPreference() {
+    try {
+      const v = localStorage.getItem('as2_input_pref');
+      if (v === 'gamepad' || v === 'keyboard' || v === 'touch' || v === 'auto') {
+        return v;
+      }
+    } catch {
+      // ignore
+    }
+    return 'auto';
+  }
+
+  setInputPreference(pref = 'auto') {
+    const valid =
+      pref === 'gamepad' || pref === 'keyboard' || pref === 'touch' || pref === 'auto'
+        ? pref
+        : 'auto';
+    this.inputPreference = valid;
+    try {
+      localStorage.setItem('as2_input_pref', valid);
+    } catch {
+      // ignore
+    }
+
+    if (valid === 'gamepad') {
+      this.mouseScreen.active = false;
+      this.mouseButtons.clear();
+      this.activeInputMode = 'gamepad';
+      this._scanExistingGamepads();
+      this._emitStatus();
+    } else if (valid === 'keyboard') {
+      this.resetTouch();
+      this.activeInputMode = 'keyboard';
+      this._emitStatus();
+    } else if (valid === 'touch') {
+      this.mouseScreen.active = false;
+      this.mouseButtons.clear();
+      this.activeInputMode = 'touch';
+      this._emitStatus();
+    } else {
+      if (this.gamepadConnected) {
+        this.activeInputMode = 'gamepad';
+      }
+      this._scanExistingGamepads();
+      this._emitStatus();
+    }
+  }
+
+  scanGamepads() {
+    this._scanExistingGamepads();
+    if (this.gamepadConnected && this.inputPreference !== 'keyboard' && this.inputPreference !== 'touch') {
+      this.activeInputMode = 'gamepad';
+    }
+    this._emitStatus();
+    return this.getStatus();
+  }
+
+  getGamepadDiagnostics() {
+    const pads = this._readGamepadsSafe();
+    const connected = pads.filter((p) => p && p.connected);
+    const active =
+      connected.find((p) => p.index === this.gamepadIndex) || connected[0] || null;
+    if (!active) {
+      return {
+        supported: typeof navigator !== 'undefined' && typeof navigator.getGamepads === 'function',
+        blocked: this.gamepadBlocked,
+        count: 0,
+        id: '',
+        mapping: '',
+        axes: [0, 0, 0, 0],
+        pressedButtons: [],
+      };
+    }
+    const pressedButtons = [];
+    active.buttons.forEach((b, idx) => {
+      if (b && (b.pressed || b.value > 0.25)) pressedButtons.push(idx);
+    });
+    return {
+      supported: true,
+      blocked: this.gamepadBlocked,
+      count: connected.length,
+      id: active.id,
+      mapping: active.mapping || 'unknown',
+      axes: active.axes.slice(0, 4).map((v) => Math.round(v * 100) / 100),
+      pressedButtons,
+    };
+  }
+
   setCanvas(canvas) {
     this.canvas = canvas;
   }
@@ -226,36 +320,63 @@ export class InputController {
       connected: this.gamepadConnected,
       name: this.gamepadName || 'Kein Controller',
       mode: this.activeInputMode,
+      preference: this.inputPreference,
+      blocked: this.gamepadBlocked,
+      padCount: this.gamepadCount,
+      debug: this.lastPadDebug,
     };
   }
 
+  _readGamepadsSafe() {
+    if (typeof navigator === 'undefined' || !navigator.getGamepads) return [];
+    try {
+      const raw = navigator.getGamepads();
+      this.gamepadBlocked = false;
+      return raw ? Array.from(raw) : [];
+    } catch {
+      this.gamepadBlocked = true;
+      return [];
+    }
+  }
+
   _scanExistingGamepads() {
-    if (!navigator.getGamepads) return;
-    const pads = navigator.getGamepads();
-    for (let i = 0; i < pads.length; i++) {
-      if (pads[i] && pads[i].connected) {
-        this.gamepadIndex = pads[i].index;
-        this.gamepadConnected = true;
-        this.gamepadName = this._formatPadName(pads[i].id);
+    const pads = this._readGamepadsSafe();
+    const connectedPads = pads.filter((p) => p && p.connected);
+    this.gamepadCount = connectedPads.length;
+
+    if (connectedPads.length > 0) {
+      const pad =
+        connectedPads.find((p) => p.index === this.gamepadIndex) || connectedPads[0];
+      this.gamepadIndex = pad.index;
+      this.gamepadConnected = true;
+      this.gamepadName = this._formatPadName(pad.id);
+      if (this.inputPreference === 'auto' || this.inputPreference === 'gamepad') {
         this.activeInputMode = 'gamepad';
-        this._emitStatus();
-        break;
       }
+      this._emitStatus();
+    } else if (this.gamepadConnected) {
+      this.gamepadIndex = null;
+      this.gamepadConnected = false;
+      this.gamepadName = '';
+      this._emitStatus();
     }
   }
 
   _formatPadName(id = '') {
-    if (/xbox|xinput|microsoft/i.test(id)) return 'Xbox Controller';
-    if (/dualsense|dualshock|playstation|sony/i.test(id)) return 'PlayStation Controller';
-    if (/nintendo|pro controller|switch/i.test(id)) return 'Switch Controller';
+    if (/xbox|xinput|microsoft|045e/i.test(id)) return 'Xbox Controller';
+    if (/dualsense|dualshock|playstation|sony|054c/i.test(id)) return 'PlayStation Controller';
+    if (/nintendo|pro controller|switch|057e/i.test(id)) return 'Switch Controller';
     return id.split('(')[0].trim().slice(0, 22) || 'Gamepad';
   }
 
   _handleGamepadConnected(e) {
     this.gamepadIndex = e.gamepad.index;
     this.gamepadConnected = true;
+    this.gamepadCount = Math.max(1, this.gamepadCount);
     this.gamepadName = this._formatPadName(e.gamepad.id);
-    this.activeInputMode = 'gamepad';
+    if (this.inputPreference === 'auto' || this.inputPreference === 'gamepad') {
+      this.activeInputMode = 'gamepad';
+    }
     this._emitStatus();
   }
 
@@ -264,9 +385,11 @@ export class InputController {
       this.gamepadIndex = null;
       this.gamepadConnected = false;
       this.gamepadName = '';
-      this.activeInputMode = 'keyboard';
       this.prevPadButtons = [];
       this._scanExistingGamepads();
+      if (!this.gamepadConnected && this.inputPreference === 'auto') {
+        this.activeInputMode = 'keyboard';
+      }
       this._emitStatus();
     }
   }
@@ -286,9 +409,12 @@ export class InputController {
       e.preventDefault();
     }
     this.keys.add(code);
-    if (this.activeInputMode !== 'keyboard') {
-      this.activeInputMode = 'keyboard';
-      this._emitStatus();
+    if (this.inputPreference === 'auto' && this.activeInputMode !== 'keyboard') {
+      // Nur bei echter Tastatureingabe wechseln (nicht wenn ein aktiver Controller gerade gedrückt wurde)
+      if (performance.now() - this.lastPadActivityAt > 400) {
+        this.activeInputMode = 'keyboard';
+        this._emitStatus();
+      }
     }
   }
 
@@ -307,14 +433,26 @@ export class InputController {
     this.lastTouchAt = performance.now();
     this.mouseScreen.active = false;
     this.mouseButtons.clear();
-    if (this.activeInputMode !== 'touch') {
-      this.activeInputMode = 'touch';
-      this._emitStatus();
+    if (this.inputPreference === 'auto' || this.inputPreference === 'touch') {
+      if (this.activeInputMode !== 'touch') {
+        this.activeInputMode = 'touch';
+        this._emitStatus();
+      }
     }
   }
 
   _handleMouseMove(e) {
     if (performance.now() - this.lastTouchAt < 700) return;
+    // Wenn Xbox-Controller-Modus gewählt ist oder Stick aktiv war, verhindert dies,
+    // dass virtuelle Stick-Mauszeiger den Modus zurück auf Maus schalten.
+    if (this.inputPreference === 'gamepad' || this.inputPreference === 'touch') return;
+    if (
+      this.inputPreference === 'auto' &&
+      this.gamepadConnected &&
+      performance.now() - this.lastPadActivityAt < 2000
+    ) {
+      return;
+    }
     this.mouseScreen.x = e.clientX;
     this.mouseScreen.y = e.clientY;
     this.mouseScreen.active = true;
@@ -327,6 +465,14 @@ export class InputController {
 
   _handleMouseDown(e) {
     if (performance.now() - this.lastTouchAt < 700) return;
+    if (this.inputPreference === 'gamepad' || this.inputPreference === 'touch') return;
+    if (
+      this.inputPreference === 'auto' &&
+      this.gamepadConnected &&
+      performance.now() - this.lastPadActivityAt < 1200
+    ) {
+      return;
+    }
     this.mouseButtons.add(e.button);
     this.mouseScreen.x = e.clientX;
     this.mouseScreen.y = e.clientY;
@@ -357,19 +503,31 @@ export class InputController {
   }
 
   _getActiveGamepad() {
-    if (!navigator.getGamepads) return null;
-    const pads = navigator.getGamepads();
-    if (this.gamepadIndex !== null && pads[this.gamepadIndex]?.connected) {
-      return pads[this.gamepadIndex];
-    }
-    for (let i = 0; i < pads.length; i++) {
-      if (pads[i]?.connected) {
-        this.gamepadIndex = pads[i].index;
-        this.gamepadConnected = true;
-        this.gamepadName = this._formatPadName(pads[i].id);
+    const pads = this._readGamepadsSafe();
+    const connectedPads = pads.filter((p) => p && p.connected);
+    if (connectedPads.length !== this.gamepadCount) {
+      this.gamepadCount = connectedPads.length;
+      if (connectedPads.length === 0 && this.gamepadConnected) {
+        this.gamepadConnected = false;
+        this.gamepadIndex = null;
+        this.gamepadName = '';
         this._emitStatus();
-        return pads[i];
       }
+    }
+    if (this.gamepadIndex !== null) {
+      const current = connectedPads.find((p) => p.index === this.gamepadIndex);
+      if (current) return current;
+    }
+    if (connectedPads.length > 0) {
+      const first = connectedPads[0];
+      this.gamepadIndex = first.index;
+      this.gamepadConnected = true;
+      this.gamepadName = this._formatPadName(first.id);
+      if (this.inputPreference === 'auto' || this.inputPreference === 'gamepad') {
+        this.activeInputMode = 'gamepad';
+      }
+      this._emitStatus();
+      return first;
     }
     return null;
   }
@@ -425,10 +583,20 @@ export class InputController {
 
       const lx = applyDeadzone(pad.axes[0] || 0);
       const ly = applyDeadzone(pad.axes[1] || 0);
-      const dLeft = btn(14) ? -1 : 0;
-      const dRight = btn(15) ? 1 : 0;
-      const dUp = btn(12) ? -1 : 0;
-      const dDown = btn(13) ? 1 : 0;
+
+      // D-Pad Standard (Buttons 12-15) + Fallback für Android/TV-Controller (Axes 6/7)
+      let dLeft = btn(14) ? -1 : 0;
+      let dRight = btn(15) ? 1 : 0;
+      let dUp = btn(12) ? -1 : 0;
+      let dDown = btn(13) ? 1 : 0;
+      if (dLeft + dRight === 0 && pad.axes.length >= 7) {
+        if (pad.axes[6] < -0.5) dLeft = -1;
+        else if (pad.axes[6] > 0.5) dRight = 1;
+      }
+      if (dUp + dDown === 0 && pad.axes.length >= 8) {
+        if (pad.axes[7] < -0.5) dUp = -1;
+        else if (pad.axes[7] > 0.5) dDown = 1;
+      }
 
       padX = dLeft + dRight !== 0 ? dLeft + dRight : lx;
       padY = dUp + dDown !== 0 ? dUp + dDown : ly;
@@ -438,13 +606,15 @@ export class InputController {
       padAimX = rx;
       padAimY = ry;
 
-      // RT (7) oder RB (5) = Schießen
-      const rtHeld = btnVal(7) > 0.25 || btn(7);
+      // RT (Button 7 oder Fallback Axis 5) bzw. RB (Button 5) = Schießen
+      const rtAxisHeld = pad.mapping !== 'standard' && pad.axes.length >= 6 && pad.axes[5] > 0.25;
+      const rtHeld = btnVal(7) > 0.25 || btn(7) || rtAxisHeld;
       const rbHeld = btn(5);
       padFireHeld = rtHeld || rbHeld;
       const prevRt = prev(7);
       const prevRb = prev(5);
       padFirePressed = (rtHeld && !prevRt) || (rbHeld && !prevRb);
+      if (rtAxisHeld) padBtns[7] = true;
 
       padJumpHeld = btn(0); // A
       padJumpPressed = btn(0) && !prev(0);
@@ -466,15 +636,19 @@ export class InputController {
 
       // Automatische Umschaltung auf Gamepad-Anzeige bei Input
       const anyPadInput =
-        Math.abs(padX) > 0.3 ||
-        Math.abs(padY) > 0.3 ||
-        Math.abs(padAimX) > 0.3 ||
-        Math.abs(padAimY) > 0.3 ||
+        Math.abs(padX) > 0.25 ||
+        Math.abs(padY) > 0.25 ||
+        Math.abs(padAimX) > 0.25 ||
+        Math.abs(padAimY) > 0.25 ||
         padFireHeld ||
         padBtns.some(Boolean);
-      if (anyPadInput && this.activeInputMode !== 'gamepad') {
-        this.activeInputMode = 'gamepad';
-        this._emitStatus();
+      if (anyPadInput) {
+        this.lastPadActivityAt = performance.now();
+        this.mouseScreen.active = false;
+        if (this.inputPreference !== 'keyboard' && this.activeInputMode !== 'gamepad') {
+          this.activeInputMode = 'gamepad';
+          this._emitStatus();
+        }
       }
     }
 

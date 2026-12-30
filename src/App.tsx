@@ -24,7 +24,12 @@ import {
   saveTvSafeArea,
   toggleFullscreen,
 } from './main.js';
-import type { TouchAction } from './main.js';
+import type {
+  ControllerStatusSnapshot,
+  GamepadDiagnostics,
+  InputPreference,
+  TouchAction,
+} from './main.js';
 
 type HudState = {
   mode: 'title' | 'playing' | 'paused' | 'victory' | 'gameover';
@@ -57,11 +62,7 @@ type HudState = {
   assetMode: string;
 };
 
-type ControllerStatus = {
-  connected: boolean;
-  name: string;
-  mode: 'keyboard' | 'gamepad' | 'touch';
-};
+type ControllerStatus = ControllerStatusSnapshot;
 
 type MenuInput = {
   left: boolean;
@@ -123,7 +124,11 @@ export default function App() {
     connected: false,
     name: 'Kein Controller',
     mode: 'keyboard',
+    preference: 'auto',
+    blocked: false,
+    padCount: 0,
   });
+  const [diag, setDiag] = useState<GamepadDiagnostics | null>(null);
   const [selectedClassIdx, setSelectedClassIdx] = useState(0);
   const [selectedLevelIdx, setSelectedLevelIdx] = useState(0);
   // 0 = Klasse, 1 = Einsatz/Level, 2 = Einsatz starten
@@ -328,12 +333,50 @@ export default function App() {
     sessionRef.current?.resetTouch();
   }, []);
 
-  // Automatisch Touch-Buttons einblenden, sobald Touch benutzt wird
+  // Automatisch Touch-Buttons einblenden, sobald Touch benutzt wird (nicht wenn Xbox-Modus gewählt)
   useEffect(() => {
-    if (ctrl.mode === 'touch') {
+    if (ctrl.mode === 'touch' && ctrl.preference !== 'gamepad') {
       setShowTouch(true);
     }
-  }, [ctrl.mode]);
+  }, [ctrl.mode, ctrl.preference]);
+
+  // Live-Gamepad-Diagnose im Steuerungs-Fenster aktualisieren
+  useEffect(() => {
+    if (!showControls) return;
+    const poll = () => {
+      const d = sessionRef.current?.getGamepadDiagnostics();
+      if (d) setDiag(d);
+    };
+    poll();
+    const id = window.setInterval(poll, 140);
+    return () => window.clearInterval(id);
+  }, [showControls]);
+
+  const handleSetInputPreference = useCallback((pref: InputPreference) => {
+    sessionRef.current?.setInputPreference(pref);
+    sessionRef.current?.playUi('confirm');
+    if (pref === 'touch') {
+      setShowTouch(true);
+    } else if (pref === 'gamepad' || pref === 'keyboard') {
+      setShowTouch(false);
+    }
+    canvasRef.current?.focus();
+  }, []);
+
+  const handleToggleXboxMode = useCallback(() => {
+    const isXboxLocked = ctrl.preference === 'gamepad';
+    const nextPref: InputPreference = isXboxLocked ? 'auto' : 'gamepad';
+    sessionRef.current?.setInputPreference(nextPref);
+    const scanned = sessionRef.current?.scanGamepads();
+    sessionRef.current?.playUi('confirm');
+    if (nextPref === 'gamepad') {
+      setShowTouch(false);
+      // Wenn noch kein Controller geweckt wurde, direkt die Steuerungs-Hilfe mit Live-Test öffnen
+      if (scanned && !scanned.connected) {
+        setShowControls(true);
+      }
+    }
+  }, [ctrl.preference]);
 
   return (
     <div
@@ -346,7 +389,8 @@ export default function App() {
           ref={canvasRef}
           width={640}
           height={360}
-          className="pixelated block h-full w-full cursor-crosshair"
+          tabIndex={-1}
+          className="pixelated block h-full w-full cursor-crosshair focus:outline-none"
         />
 
         {/* ==================== TITLE SCREEN ==================== */}
@@ -355,22 +399,45 @@ export default function App() {
             {/* Obere Status-Leiste: Controller & TV-Optionen */}
             <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4">
               <div className="flex items-center gap-2 sm:gap-3 text-xs sm:text-sm text-slate-200">
-                <span className="inline-flex items-center gap-1.5 sm:gap-2 font-medium whitespace-nowrap">
-                  {ctrl.connected ? (
-                    <Gamepad2 className="h-4 w-4 text-[#4ade80]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    sessionRef.current?.scanGamepads();
+                    setShowControls(true);
+                    sessionRef.current?.playUi('move');
+                  }}
+                  title="Eingabemodus & Controller-Diagnose öffnen"
+                  className="inline-flex items-center gap-1.5 sm:gap-2 font-medium whitespace-nowrap hover:text-[#f5b942] transition-colors cursor-pointer"
+                >
+                  {ctrl.connected || ctrl.mode === 'gamepad' ? (
+                    <Gamepad2
+                      className={`h-4 w-4 ${
+                        ctrl.connected ? 'text-[#4ade80]' : 'text-[#f5b942]'
+                      }`}
+                    />
                   ) : ctrl.mode === 'touch' || showTouch ? (
                     <Smartphone className="h-4 w-4 text-[#f5b942]" />
                   ) : (
                     <Keyboard className="h-4 w-4 text-slate-400" />
                   )}
-                  <span className={ctrl.connected ? 'text-[#bbf7d0]' : 'text-slate-300'}>
+                  <span
+                    className={
+                      ctrl.connected
+                        ? 'text-[#bbf7d0]'
+                        : ctrl.preference === 'gamepad'
+                        ? 'text-[#fde68a]'
+                        : 'text-slate-300'
+                    }
+                  >
                     {ctrl.connected
-                      ? `${ctrl.name} verbunden`
+                      ? `${ctrl.name} aktiv`
+                      : ctrl.preference === 'gamepad'
+                      ? 'Xbox-Modus (Taste drücken)'
                       : ctrl.mode === 'touch' || showTouch
                       ? 'Touch-Steuerung aktiv'
                       : 'Tastatur & Maus aktiv'}
                   </span>
-                </span>
+                </button>
                 <span className="text-slate-500 hidden sm:inline" aria-hidden="true">·</span>
                 <button
                   type="button"
@@ -387,8 +454,23 @@ export default function App() {
               <div className="flex items-center gap-1.5 sm:gap-2">
                 <button
                   type="button"
+                  onClick={handleToggleXboxMode}
+                  title="Xbox / Gamepad-Steuerung aktivieren"
+                  className={`inline-flex items-center gap-1 rounded px-2 py-1.5 text-xs font-medium transition-colors whitespace-nowrap focus-ring cursor-pointer ${
+                    ctrl.preference === 'gamepad' || ctrl.mode === 'gamepad'
+                      ? 'bg-[#4ade80]/20 text-[#bbf7d0] ring-1 ring-[#4ade80]/50'
+                      : 'bg-white/5 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  <Gamepad2 className="h-3.5 w-3.5" />
+                  <span>Xbox / Pad</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
-                    setShowTouch((v) => !v);
+                    const next = !showTouch;
+                    setShowTouch(next);
+                    sessionRef.current?.setInputPreference(next ? 'touch' : 'auto');
                     sessionRef.current?.playUi('move');
                   }}
                   title="Touch-Steuerung ein-/ausblenden"
@@ -597,13 +679,13 @@ export default function App() {
               </span>
             </div>
 
-            {/* Modal für vollständige Tastenbelegung */}
+            {/* Modal für Eingabemodus, Controller-Diagnose & Tastenbelegung */}
             {showControls && (
-              <div className="absolute inset-0 flex items-center justify-center bg-black/82 p-6">
-                <div className="w-full max-w-2xl rounded-md bg-[#0c121e] p-6 ring-1 ring-white/15">
-                  <div className="mb-4 flex items-center justify-between">
+              <div className="absolute inset-0 z-40 flex items-center justify-center bg-black/85 p-3 sm:p-6">
+                <div className="w-full max-w-2xl max-h-full overflow-y-auto rounded-md bg-[#0c121e] p-4 sm:p-6 ring-1 ring-white/15">
+                  <div className="mb-3 flex items-center justify-between gap-2">
                     <h2 className="font-display text-2xl font-bold tracking-wide text-white">
-                      Tastenbelegung
+                      Steuerung & Eingabemodus
                     </h2>
                     <button
                       type="button"
@@ -613,12 +695,86 @@ export default function App() {
                       Schließen
                     </button>
                   </div>
-                  <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 text-xs">
+
+                  {/* 4-Wege Eingabe-Umschalter */}
+                  <div className="mb-4 rounded bg-black/35 p-3 ring-1 ring-white/10">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span className="font-semibold text-slate-200">Eingabemodus wählen</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          sessionRef.current?.scanGamepads();
+                          const d = sessionRef.current?.getGamepadDiagnostics();
+                          if (d) setDiag(d);
+                          sessionRef.current?.playUi('confirm');
+                        }}
+                        className="rounded bg-[#f5b942]/18 px-2.5 py-1 text-[11px] font-medium text-[#fde68a] hover:bg-[#f5b942]/30 cursor-pointer"
+                      >
+                        Controller jetzt suchen
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                      {(
+                        [
+                          { id: 'auto', label: 'Automatisch' },
+                          { id: 'gamepad', label: 'Xbox / Controller' },
+                          { id: 'keyboard', label: 'Tastatur & Maus' },
+                          { id: 'touch', label: 'Touch (Handy)' },
+                        ] as Array<{ id: InputPreference; label: string }>
+                      ).map((opt) => {
+                        const selected = ctrl.preference === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => handleSetInputPreference(opt.id)}
+                            className={`rounded px-2.5 py-2 text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                              selected
+                                ? 'bg-[#f5b942] text-[#0b0f18]'
+                                : 'bg-white/6 text-slate-300 hover:bg-white/12'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Live-Diagnose */}
+                    <div className="mt-2.5 text-[11px] leading-snug text-slate-300">
+                      {diag?.blocked ? (
+                        <span className="text-[#fca5a5]">
+                          Die Browser-Gamepad-API ist hier blockiert (eingebetteter Frame). Öffne das Spiel direkt in einem eigenen Browser-Tab oder über den GitHub-Pages-Link.
+                        </span>
+                      ) : diag && diag.count > 0 ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[#bbf7d0]">
+                          <span>
+                            Erkannt: <strong>{ctrl.name}</strong> ({diag.mapping})
+                          </span>
+                          <span className="font-mono-tabular text-[10px] text-slate-300">
+                            Stick [{diag.axes[0]}, {diag.axes[1]}] · Tasten:{' '}
+                            {diag.pressedButtons.length > 0
+                              ? diag.pressedButtons.join(', ')
+                              : '–'}
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-[#fde68a]">
+                          Noch kein Controller vom Browser erkannt – drücke einmal <strong>A</strong> oder einen <strong>Trigger (RT)</strong> auf dem Xbox-Controller.
+                        </span>
+                      )}
+                      <p className="mt-1.5 text-slate-400">
+                        Bewegt der Stick nur den Mauszeiger? Schalte im Browser/TV den Cursor-Modus aus (Xbox Edge: Menü-Taste → „Spielsteuerelemente verwenden“; Google/Android TV-Browser: virtuellen Mauszeiger deaktivieren) und wähle oben „Xbox / Controller“.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 text-xs">
                     <div className="space-y-2">
                       <div className="font-semibold text-[#f5b942] flex items-center gap-1.5">
                         <Gamepad2 className="h-4 w-4" /> Xbox Controller
                       </div>
-                      <dl className="space-y-1.5 text-slate-300">
+                      <dl className="space-y-1 text-slate-300">
                         <div className="flex justify-between"><span>Bewegen / Menüs</span><span className="font-mono-tabular text-white">Linker Stick / D-Pad</span></div>
                         <div className="flex justify-between"><span>Zielen</span><span className="font-mono-tabular text-white">Rechter Stick</span></div>
                         <div className="flex justify-between"><span>Schießen</span><span className="font-mono-tabular text-white">RT / RB</span></div>
@@ -634,7 +790,7 @@ export default function App() {
                       <div className="font-semibold text-[#f5b942] flex items-center gap-1.5">
                         <Keyboard className="h-4 w-4" /> Tastatur & Maus
                       </div>
-                      <dl className="space-y-1.5 text-slate-300">
+                      <dl className="space-y-1 text-slate-300">
                         <div className="flex justify-between"><span>Bewegen / Klettern</span><span className="font-mono-tabular text-white">WASD / Pfeile</span></div>
                         <div className="flex justify-between"><span>Zielen & Schießen</span><span className="font-mono-tabular text-white">Maus + Links</span></div>
                         <div className="flex justify-between"><span>Tür eintreten / Retten</span><span className="font-mono-tabular text-white">E / F</span></div>
@@ -804,7 +960,7 @@ export default function App() {
                 ))}
               </div>
 
-              <div className="mt-5 flex items-center justify-between text-xs text-slate-400">
+              <div className="mt-5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-400">
                 <button
                   type="button"
                   onClick={handleToggleMute}
@@ -815,8 +971,20 @@ export default function App() {
                 </button>
                 <button
                   type="button"
+                  onClick={handleToggleXboxMode}
+                  className={`inline-flex items-center gap-1.5 hover:text-white cursor-pointer ${
+                    ctrl.preference === 'gamepad' ? 'text-[#bbf7d0]' : ''
+                  }`}
+                >
+                  <Gamepad2 className="h-3.5 w-3.5" />
+                  Xbox-Pad {ctrl.preference === 'gamepad' ? 'an' : 'auto'}
+                </button>
+                <button
+                  type="button"
                   onClick={() => {
-                    setShowTouch((v) => !v);
+                    const next = !showTouch;
+                    setShowTouch(next);
+                    sessionRef.current?.setInputPreference(next ? 'touch' : 'auto');
                     sessionRef.current?.playUi('move');
                   }}
                   className="inline-flex items-center gap-1.5 hover:text-white cursor-pointer"
